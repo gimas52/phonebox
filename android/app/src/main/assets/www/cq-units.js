@@ -40,10 +40,110 @@
     return parts.join(' ');
   }
 
+  // @container rules (such an engine drops them whole): each rule inside one is kept, its selectors scoped to
+  // `:where([data-pb-q~="qN"])`, and watchContainers() sets data-pb-q on a container to the ids of the queries its size
+  // meets. :where() adds no specificity, so the cascade between rules stays as written.
+  // shortcut: a descendant selector, so a query met by any container above matches, not only the nearest one; upgrade
+  // when nested containers with different sizes give a wrong result. Appended after the sheet like the unit rules, so
+  // on equal specificity a rule that followed the @container block in the sheet loses to it.
+  let queryId = 0;
+  const DIM = 'width|height|inline-size|block-size|aspect-ratio';
+  function splitWord(s, word) {
+    const parts = [];
+    let depth = 0, start = 0;
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === '(') depth++;
+      else if (s[i] === ')') depth--;
+      else if (!depth && /\s/.test(s[i]) && s.slice(i + 1, i + 2 + word.length).toLowerCase() === word + ' ') {
+        parts.push(s.slice(start, i));
+        start = i + word.length + 2;
+        i = start - 1;
+      }
+    }
+    parts.push(s.slice(start));
+    return parts;
+  }
+  /** `60px`, `2.5em`, `calc(2.5em + 24px)` in px; em is the container's font size. */
+  function lengthOf(text, fontSize) {
+    const body = text.trim().replace(/^calc\(|\)$/gi, '');
+    const re = /([+-]?)\s*(\d*\.?\d+)(px|em|rem)?/g;
+    let sum = 0, m;
+    while ((m = re.exec(body))) sum += (m[1] === '-' ? -1 : 1) * parseFloat(m[2]) * (m[3] === 'em' ? fontSize : m[3] === 'rem' ? 16 : 1);
+    return sum;
+  }
+  function compare(dim, op, text) {
+    dim = dim.toLowerCase();
+    const ratio = dim === 'aspect-ratio';
+    const vertical = ratio || dim === 'height' || dim === 'block-size';
+    return (c) => {
+      if (c.inline && vertical) return false; // an inline-size container answers for widths only
+      const a = ratio ? c.w / c.h : (dim === 'width' || dim === 'inline-size') ? c.w : c.h;
+      const parts = text.split('/');
+      const b = ratio ? parseFloat(parts[0]) / (parseFloat(parts[1]) || 1) : lengthOf(text, c.fontSize);
+      return op === '<' ? a < b : op === '<=' ? a <= b : op === '>' ? a > b : op === '>=' ? a >= b : a === b;
+    };
+  }
+  function feature(text) {
+    let m = text.match(new RegExp('^(min-|max-)?(' + DIM + ')\\s*:\\s*(.+)$', 'i'));
+    if (m) return compare(m[2], !m[1] ? '=' : m[1].toLowerCase() === 'min-' ? '>=' : '<=', m[3]);
+    m = text.match(new RegExp('^(' + DIM + ')\\s*(<=|>=|<|>|=)\\s*(.+)$', 'i'));
+    if (m) return compare(m[1], m[2], m[3]);
+    throw new Error('unsupported container query: ' + text);
+  }
+  function condition(text) {
+    const s = text.trim();
+    let parts = splitWord(s, 'or');
+    if (parts.length > 1) { const fns = parts.map(condition); return (c) => fns.some((f) => f(c)); }
+    parts = splitWord(s, 'and');
+    if (parts.length > 1) { const fns = parts.map(condition); return (c) => fns.every((f) => f(c)); }
+    if (/^not\s/i.test(s)) { const f = condition(s.slice(4)); return (c) => !f(c); }
+    if (s[0] !== '(' || s[s.length - 1] !== ')') throw new Error('unsupported container query: ' + s);
+    const inner = s.slice(1, -1).trim();
+    return inner[0] === '(' || /^not\s/i.test(inner) ? condition(inner) : feature(inner);
+  }
+  /** `[name] (condition)` of an @container rule, or null when it uses something this does not read. */
+  function containerQuery(text) {
+    let rest = text.trim(), name = '';
+    const named = rest.match(/^([A-Za-z_][\w-]*)\s+(?=\()/);
+    if (named && !/^(not|and|or)$/i.test(named[1])) { name = named[1]; rest = rest.slice(named[0].length); }
+    try { return { id: 'q' + (++queryId), name, test: condition(rest) }; } catch (e) { return null; }
+  }
+
+  /**
+   * A selector of a rule inside `@container` for the query `id`: the container is above the whole selector, or it is
+   * one of its compounds that has a descendant after it (`.w-stat .t-sub`: the widget itself is the container).
+   */
+  function scopedSelector(selector, id) {
+    const mark = ':where([data-pb-q~="' + id + '"])';
+    return splitTop(selector, ',').map((raw) => {
+      const sel = raw.trim();
+      const tokens = [];
+      let depth = 0, cur = '';
+      for (const ch of sel) {
+        if (ch === '(' || ch === '[') depth++;
+        else if (ch === ')' || ch === ']') depth--;
+        if (!depth && (/\s/.test(ch) || ch === '>' || ch === '+' || ch === '~')) {
+          if (cur) { tokens.push({ c: cur, comb: '' }); cur = ''; }
+          const last = tokens[tokens.length - 1];
+          if (last) { if (!/\s/.test(ch)) last.comb = ch; else if (!last.comb) last.comb = ' '; }
+        } else cur += ch;
+      }
+      if (cur) tokens.push({ c: cur, comb: '' });
+      const out = [mark + ' ' + sel];
+      tokens.forEach((t, i) => {
+        // a sibling combinator after it: the compound is not an ancestor of the subject
+        if (i === tokens.length - 1 || (t.comb !== ' ' && t.comb !== '>')) return;
+        out.push(tokens.map((u, j) => (j === i ? u.c + mark : u.c) + (j < tokens.length - 1 ? (u.comb === ' ' ? ' ' : ' ' + u.comb + ' ') : '')).join(''));
+      });
+      return out.join(',');
+    }).join(',');
+  }
+
   /** A sheet's declarations that use the units, rewritten, and the query containers it declares. */
   function parse(css) {
     css = css.replace(/\/\*[\s\S]*?\*\//g, '');
-    const containers = [];
+    const containers = [], queries = [];
+    let scope = null;
     let pos = 0;
 
     function skip() {
@@ -55,6 +155,7 @@
 
     function rule(selector, body, keepAll) {
       const decls = [];
+      const name = (/(?:^|[;\s])container(?:-name)?\s*:\s*([A-Za-z_][\w-]*)/.exec(body) || [])[1] || '';
       for (const decl of body.split(';')) {
         const colon = decl.indexOf(':');
         if (colon === -1) continue;
@@ -62,7 +163,7 @@
         let value = decl.slice(colon + 1).trim();
         if (prop === 'container-type' || prop === 'container') {
           const type = prop === 'container' ? value.split('/')[1] || '' : value;
-          if (/size/.test(type)) containers.push({ selector, inline: /inline-size/.test(type) });
+          if (/size/.test(type)) containers.push({ selector, inline: /inline-size/.test(type), name });
         }
         if (!HAS_UNIT.test(value)) {
           if (keepAll) decls.push(prop + ':' + value);
@@ -72,7 +173,9 @@
         if (!UNSCALED.test(selector) && !value.includes('--widget-font-scale')) value = scaleFont(prop, value);
         decls.push(prop + ':' + value);
       }
-      return decls.length ? selector + '{' + decls.join(';') + '}' : '';
+      if (!decls.length) return '';
+      const target = scope ? scopedSelector(selector, scope) : selector;
+      return target + '{' + decls.join(';') + '}';
     }
 
     // keepAll: inside `@supports (… 1cqh)`, which such an engine skipped whole
@@ -93,8 +196,16 @@
           // a feature other than the units, such as `@supports not (aspect-ratio: 1)` (#1552): the engine decides
           const inner = block(keepAll);
           if (inner) out += prelude + '{' + inner + '}';
+        } else if (/^@container\b/i.test(prelude) && !scope) {
+          const query = containerQuery(prelude.replace(/^@container\s*/i, ''));
+          if (query) {
+            queries.push(query);
+            scope = query.id;
+            out += block(true);
+            scope = null;
+          } else skip();
         } else if (prelude[0] === '@') {
-          skip(); // @container, @keyframes, @font-face, and the fallbacks in `@supports not (… 1cqh)`
+          skip(); // @keyframes, @font-face, a nested @container, and the fallbacks in `@supports not (… 1cqh)`
         } else {
           const end = css.indexOf('}', pos);
           out += rule(prelude, css.slice(pos, end), keepAll);
@@ -104,7 +215,7 @@
       return out;
     }
 
-    return { rules: block(false), containers };
+    return { rules: block(false), containers, queries };
   }
 
   // A container's children and pseudo-elements take the units from its size, so its own declarations keep those of
@@ -153,9 +264,18 @@
     return out + css.slice(pos);
   }
 
-  function watchContainers(containers) {
+  function watchContainers(containers, queries) {
     const selector = containers.map((c) => c.selector).join(',');
     const above = (el) => el.parentElement && el.parentElement.closest(selector);
+    const kinds = new WeakMap();
+    // the container queries its size meets (see containerQuery)
+    const answer = (el, rect) => {
+      const kind = kinds.get(el);
+      if (!kind || !queries.length) return;
+      const size = { w: rect.width, h: rect.height, inline: kind.inline, fontSize: parseFloat(getComputedStyle(el).fontSize) || 16 };
+      const met = queries.filter((q) => (!q.name || kind.names.includes(q.name)) && q.test(size)).map((q) => q.id).join(' ');
+      if (el.getAttribute('data-pb-q') !== met) el.setAttribute('data-pb-q', met);
+    };
     const sizes = new Map();
     const watched = new WeakSet();
     let frame = 0;
@@ -169,6 +289,7 @@
           const depth = (el.getAttribute('data-pb-cq') || '0')[0];
           el.style.setProperty('--pb-cw' + depth, rect.width / 100 + 'px');
           el.style.setProperty('--pb-ch' + depth, rect.height / 100 + 'px');
+          answer(el, rect);
         });
         sizes.clear();
       });
@@ -178,7 +299,9 @@
       watched.add(el);
       let depth = 0, inline = false;
       for (let a = above(el); a; a = above(a)) depth++;
-      for (const c of containers) if (el.matches(c.selector)) inline = c.inline; // the last match wins, as in the cascade
+      const names = [];
+      for (const c of containers) if (el.matches(c.selector)) { inline = c.inline; if (c.name) names.push(c.name); } // the last match wins, as in the cascade
+      kinds.set(el, { inline, names });
       el.setAttribute('data-pb-cq', (depth % 2) + (inline ? 'i' : 's'));
       // moved to the other parity: the old size would hide the outer one
       el.style.removeProperty('--pb-cw' + (1 - depth % 2));
@@ -190,6 +313,8 @@
     const release = (el) => {
       unobserve(el);
       el.removeAttribute('data-pb-cq');
+      el.removeAttribute('data-pb-q');
+      kinds.delete(el);
       for (const p of ['--pb-cw0', '--pb-ch0', '--pb-cw1', '--pb-ch1']) el.style.removeProperty(p);
     };
     const each = (node, fn) => {
@@ -239,7 +364,7 @@
       link.after(style);
       if (link.sheet) dropFallbacks(link.sheet);
     });
-    watchContainers(containers);
+    watchContainers(containers, parsed.flatMap((p) => p.queries));
   }
 
   start().catch((e) => console.warn('[cq-units] container units not filled in:', e));
