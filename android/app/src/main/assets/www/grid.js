@@ -68,14 +68,20 @@ export function portraitSize(w, cols) {
   return { w: cols, h: Math.ceil((ww * hh) / cols) };
 }
 
-export function portraitLayout(widgets, cols = 6) {
+export function portraitLayout(widgets, cols = 6, fillRight = false) {
   const occ = [], pos = new Map();
   const free = (x, y, w, h) => { for (let r = y; r < y + h; r++) for (let c = x; c < x + w; c++) if (occ[r]?.[c]) return false; return true; };
   const take = (x, y, w, h) => { for (let r = y; r < y + h; r++) { occ[r] = occ[r] || []; for (let c = x; c < x + w; c++) occ[r][c] = true; } };
   for (const w of [...widgets].sort((a, b) => a.y - b.y || a.x - b.x)) {
-    const { w: ww, h: hh } = portraitSize(w, cols);
+    const size = portraitSize(w, cols);
+    const ww = size.w;
+    // fillRight: a one-row tile (CPU, GPU, RAM, network) is too low upright for its two lines of text: give it two rows.
+    const hh = fillRight && size.h === 1 && ww <= 3 ? 2 : size.h;
     search: for (let y = 0; y < 200; y++) for (let x = 0; x + ww <= cols; x++) if (free(x, y, ww, hh)) { take(x, y, ww, hh); pos.set(w, { x, y, w: ww, h: hh }); break search; }
   }
+  // fillRight (the iOS shell): a widget grows to the right over cells no widget uses, so a narrow column of tiles does
+  // not leave the rest of the screen empty. Only cells free in every row of the widget are taken.
+  if (fillRight) for (const p of pos.values()) while (p.x + p.w < cols && free(p.x + p.w, p.y, 1, p.h)) { take(p.x + p.w, p.y, 1, p.h); p.w++; }
   return { pos, rows: Math.max(12, occ.length) };
 }
 

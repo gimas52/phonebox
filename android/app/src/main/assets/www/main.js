@@ -3113,7 +3113,7 @@ function pageLayout(page, viewport, designed) {
     cols: UPRIGHT_COLS, rows: UPRIGHT_ROWS, at: uprightPlace,
   };
   // Automatic upright uses the landscape sizes, including widgets intentionally left off landscape.
-  const packed = portraitLayout(widgetsOnGrid(page.widgets, designed.cols, designed.rows), viewport.cols);
+  const packed = portraitLayout(widgetsOnGrid(page.widgets, designed.cols, designed.rows), viewport.cols, window.__phoneboxIOS === true);
   return { cols: viewport.cols, rows: packed.rows, at: (w) => packed.pos.get(w) };
 }
 

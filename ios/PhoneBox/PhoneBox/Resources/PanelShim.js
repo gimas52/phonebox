@@ -7,6 +7,16 @@
 (function () {
   'use strict';
 
+  // The WebView fills the whole screen (viewport-fit=cover): keep the page clear of the notch, the Dynamic Island and
+  // the home indicator, and lift the page dots above it with a strip (36 px) for them under the widgets. Android hides its bars, so the panel's own CSS has no top or
+  // bottom inset.
+  var inset = document.createElement('style');
+  inset.textContent =
+    'html .page{padding-top:max(10px,env(safe-area-inset-top),var(--shift-clear-top,0px));' +
+    'padding-bottom:calc(env(safe-area-inset-bottom,0px) + max(36px,var(--shift-clear-bottom,0px)))}' +
+    'html #dots:not(.pagebar):not(.dots-vertical){bottom:env(safe-area-inset-bottom,0px)}';
+  document.documentElement.appendChild(inset);
+
   var HANDLER = 'phoneboxProxy';
   var NATIVE_HANDLER = 'phoneboxNative';
   var originalFetch = window.fetch ? window.fetch.bind(window) : null;

@@ -54,21 +54,14 @@ private struct PanelScreen: View {
     @StateObject private var usbStatus = USBStatus()
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Spacer(minLength: 0)
-                Button {
-                    showingOptions = true
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 19))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Paired computers")
-            }
-            .padding(.horizontal, 4)
-            .background(.bar)
+        // The panel fills the whole screen, its page keeps clear of the safe areas itself (PanelShim.js). The options
+        // button sits in the strip the system leaves empty: beside the Dynamic Island upright, in the side inset in
+        // landscape, and over the panel's corner on a phone with neither.
+        GeometryReader { proxy in
+            let inset = proxy.safeAreaInsets
+            let uprightStrip = inset.top > 24
+            let sideStrip = !uprightStrip && inset.trailing > 24
+            ZStack(alignment: .topTrailing) {
             // A new identity builds the panel again with a fresh client and USB link: switching computers (a page with
             // that computer's layout), pairing or forgetting one (the others to ask), pairing the same computer again
             // (new addresses or token), or a new pick (the computer to go back to, even when the pick is the computer
@@ -76,6 +69,24 @@ private struct PanelScreen: View {
             PanelBody(computer: computer, others: pairing.others, preferred: pairing.pickElsewhere, status: usbStatus)
                 .id(PanelIdentity(shown: computer, pick: pairing.preferredID, paired: pairing.computers))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Button {
+                showingOptions = true
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(width: 34, height: 34)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .opacity(0.85)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Paired computers")
+            .padding(.top, uprightStrip ? max(0, (inset.top - 44) / 2) : 2)
+            .padding(.trailing, sideStrip ? max(0, (inset.trailing - 44) / 2) : 2)
+            }
+            .frame(width: proxy.size.width + inset.leading + inset.trailing,
+                   height: proxy.size.height + inset.top + inset.bottom)
+            .offset(x: -inset.leading, y: -inset.top)
         }
         .sheet(isPresented: $showingOptions) {
             ComputerOptionsView(computer: computer, usb: usbStatus)
